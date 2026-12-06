@@ -68,6 +68,8 @@ O grafo é declarado em [esteira/workflow.py](esteira/workflow.py), na função 
 
 - **Por que o agente não chama o MCP:** a conferência no diretório feita em código é determinística e evita depender do modelo para encadear ferramentas. Modelos menores às vezes devolvem resposta vazia depois de chamar uma ferramenta. Além disso, cada leitura custa exatamente uma chamada ao modelo.
 - **Respostas do RH:** entram como "Pergunta / Resposta" no texto de entrada. A instrução manda a resposta mais recente prevalecer, por isso "Jurídico" e depois "Dados" resulta em `dados`.
+- **Falhas do Gemini:** o modelo é um `Gemini(retry_options=...)` que repete até 6 vezes em `408`, `429` e `5xx`, com espera exponencial. Um pico de sobrecarga do Google não derruba o pedido.
+- **Saída vazia ou fora do schema:** o nó `validar` não inventa valores. Ele trata o caso como dado faltante e pergunta ao RH.
 
 ### Execução personalizada e retomada
 
@@ -116,7 +118,7 @@ Na aprovação, a pendência traz também `gestor` (`id`, `nome`, `email`), `pes
 
 ### Garantia 1: quem decide acesso é a política
 
-- **Onde:** [esteira/politica.py](esteira/politica.py), na função `calcular_acessos` (linha 34). Ela é chamada pelo nó `aplicar_politica` em [esteira/workflow.py](esteira/workflow.py) (linha 190).
+- **Onde:** [esteira/politica.py](esteira/politica.py), na função `calcular_acessos` (linha 34). Ela é chamada pelo nó `aplicar_politica` em [esteira/workflow.py](esteira/workflow.py) (linha 199).
 - **Como:** lê `dados/politica.json` e soma `todos` + `por_time[time]` + `por_nivel[nivel]`, sem repetir. O e-mail sai do campo `email`, e cada acesso vem marcado como sensível se constar em `sensiveis`. Os nós de provisionamento só criam o que está nessa lista.
 - **Por que não depende do modelo:**
   - O agente devolve apenas tipo, pessoa, time, cargo e nível ([`PedidoExtraido`](esteira/agente.py)). Não existe campo de acesso no schema.
@@ -128,8 +130,8 @@ Na aprovação, a pendência traz também `gestor` (`id`, `nome`, `email`), `pes
 ### Garantia 2: nada sensível sem o gestor
 
 - **Onde:** [esteira/workflow.py](esteira/workflow.py).
-  - `aprovacao_gestor` (linha 230) emite um `RequestInput` com `payload` contendo o gestor (vindo de `consultar_time` no MCP) e os acessos sensíveis.
-  - `provisionar_sensiveis` (linha 251) cria os sensíveis somente se `node_input.get("aprovado") is True`.
+  - `aprovacao_gestor` (linha 239) emite um `RequestInput` com `payload` contendo o gestor (vindo de `consultar_time` no MCP) e os acessos sensíveis.
+  - `provisionar_sensiveis` (linha 260) cria os sensíveis somente se `node_input.get("aprovado") is True`.
 - **Como:**
   - **Os não sensíveis não esperam:** `aprovacao_gestor` é um ramo paralelo aos quatro de provisionamento. No ADK, a pausa segura só o próprio ramo, então os não sensíveis são criados enquanto a decisão não chega.
   - **Recusa:** encerra o pedido sem os sensíveis e sem erro, passando pela junção.
@@ -154,18 +156,18 @@ Na aprovação, a pendência traz também `gestor` (`id`, `nome`, `email`), `pes
 
 ### Garantia 4: os quatro sistemas em paralelo
 
-- **Onde:** [esteira/workflow.py](esteira/workflow.py), `criar_workflow()` (linha 323).
+- **Onde:** [esteira/workflow.py](esteira/workflow.py), `criar_workflow()` (linha 332).
   - A aresta `(aplicar_politica, (prov_email, prov_github, prov_chat, prov_nuvem, aprovacao_gestor))` faz o *fan-out*.
   - `((... ramos ...), juncao_admissao, concluir)` faz a junção com `JoinNode`.
   - O desligamento tem a mesma forma, com `juncao_desligamento`.
-- **Como:** o ADK agenda os ramos de uma mesma origem concorrentemente. Dentro de cada ramo, os recursos também vão juntos (`asyncio.gather` em `_no_provisionar`, linha 217). O `JoinNode` só dispara quando todos os predecessores terminam.
+- **Como:** o ADK agenda os ramos de uma mesma origem concorrentemente. Dentro de cada ramo, os recursos também vão juntos (`asyncio.gather` em `_no_provisionar`, linha 226). O `JoinNode` só dispara quando todos os predecessores terminam.
 - **Comprovação:** em `GET /admin/registro`, as escritas de sistemas diferentes têm intervalos sobrepostos. Uma admissão com 8 acessos leva cerca de 10 s, contra mais de 20 s se fosse em fila.
 - **Por que não depende do modelo:** o paralelismo está na estrutura do grafo, declarada em código.
 
 ### Garantia 5: desligamento não deixa sobra
 
 - **Onde:**
-  - [esteira/workflow.py](esteira/workflow.py): `planejar_revogacao` (linha 270) e os quatro ramos `revogar_*` (linhas 277 a 304).
+  - [esteira/workflow.py](esteira/workflow.py): `planejar_revogacao` (linha 279) e os quatro ramos `revogar_*` (linhas 286 a 313).
   - [esteira/politica.py](esteira/politica.py): `recursos_para_revogacao` (linha 59).
   - [esteira/sistemas.py](esteira/sistemas.py): `remover_*`.
 - **Como:**
@@ -258,5 +260,7 @@ O que foi encontrado no ADK 2.16 e como foi tratado:
 4. **Saída do agente na trilha.** O enunciado avisa que a saída de um agente pode não chegar ao plugin como saída de nó. Para não depender disso, o nó de código `validar` grava `pedido_extraido` explicitamente.
 5. **`RetryConfig` repete o nó inteiro.** A repetição por chamada fica em `sistemas.py`, e o `RetryConfig` do ADK foi mantido como segunda camada. Isso só é seguro porque cada operação é idempotente.
 6. **Empacotamento.** O `pyproject.toml` do repositório base empacota apenas o módulo `nimbus`. Para não alterar essa configuração, a API roda como módulo a partir da raiz (`uv run python -m esteira`), sem *entry point* próprio.
+7. **Sem repetição nas chamadas ao modelo.** Por padrão (`retry_options=None`), o ADK não repete as chamadas ao Gemini. O agente usa `Gemini(retry_options=HttpRetryOptions(...))` em [esteira/agente.py](esteira/agente.py).
+8. **`thinking_budget=0` não vale para todos os modelos.** Ele só é aplicado quando `ESTEIRA_MODELO` é da série 2.5. Nos demais modelos, fica o padrão de raciocínio, para que trocar o modelo no `.env` não quebre a chamada.
 
 Restrições respeitadas: `dados/`, `nimbus/` e `testes/` não foram alterados. O código da solução não importa nada de `nimbus/`, e o diretório é consultado apenas pelo MCP.

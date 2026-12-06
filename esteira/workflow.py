@@ -100,7 +100,16 @@ async def _consultar_time(valor: str) -> dict | None:
 async def validar(ctx, node_input: Any):
     """Confere o pedido extraído no diretório (MCP) e decide: perguntar, admitir ou desligar."""
     pid = _pid(ctx)
-    extraido = PedidoExtraido.model_validate(node_input)
+    try:
+        if isinstance(node_input, str):
+            extraido = PedidoExtraido.model_validate_json(node_input)
+        else:
+            extraido = PedidoExtraido.model_validate(node_input)
+    except ValueError:
+        # Resposta vazia ou fora do schema: não inventa nada, pergunta ao RH.
+        log.warning("saída inválida do agente: %r", node_input)
+        repositorio.registrar(pid, "saida_invalida_do_agente", {"saida": repr(node_input)[:500]})
+        extraido = PedidoExtraido()
     repositorio.registrar(pid, "pedido_extraido", extraido.model_dump())
     catalogo = ctx.state.get("catalogo") or await diretorio.listar_cargos()
     perguntas: list[str] = []

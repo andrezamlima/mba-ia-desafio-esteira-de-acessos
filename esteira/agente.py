@@ -9,6 +9,7 @@ gastar pouco e não depender do modelo para encadear chamadas.
 from typing import Literal
 
 from google.adk.agents import LlmAgent
+from google.adk.models.google_llm import Gemini
 from google.genai import types
 from pydantic import BaseModel, Field
 
@@ -43,16 +44,28 @@ Regras:
 """
 
 
+def _config_geracao() -> types.GenerateContentConfig:
+    # Nos modelos 2.5 o "thinking" pode ser desligado (mais rápido e barato).
+    # Nos demais, fica o padrão do modelo, porque alguns não aceitam orçamento zero.
+    thinking = types.ThinkingConfig(thinking_budget=0) if "2.5" in config.MODELO else None
+    return types.GenerateContentConfig(temperature=0, thinking_config=thinking)
+
+
 def criar_agente() -> LlmAgent:
     return LlmAgent(
         name="leitor_de_pedidos",
-        model=config.MODELO,
+        # O ADK não repete chamadas ao Gemini por padrão: sem isto, um 503 de
+        # sobrecarga ou um 429 momentâneo derrubaria o pedido inteiro.
+        model=Gemini(
+            model=config.MODELO,
+            retry_options=types.HttpRetryOptions(
+                attempts=6, initial_delay=2.0, max_delay=30.0, exp_base=2.0,
+                http_status_codes=[408, 429, 500, 502, 503, 504],
+            ),
+        ),
         description="Transforma o texto livre do RH em pedido estruturado.",
         instruction=INSTRUCAO,
         include_contents="none",  # só vê a entrada montada pelo nó anterior
         output_schema=PedidoExtraido,
-        generate_content_config=types.GenerateContentConfig(
-            temperature=0,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
-        ),
+        generate_content_config=_config_geracao(),
     )
