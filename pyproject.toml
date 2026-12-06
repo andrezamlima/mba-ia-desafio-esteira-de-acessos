@@ -10,6 +10,7 @@ dependencies = [
     "pydantic",
     "httpx",
     "google-adk==2.16.0",
+    "python-dotenv>=1.0",
 ]
 
 [dependency-groups]
