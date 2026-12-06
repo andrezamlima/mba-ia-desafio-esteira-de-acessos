@@ -1,7 +1,7 @@
 [project]
 name = "nimbus"
 version = "0.1.0"
-description = "Sistemas simulados, diretório e verificador da empresa Nimbus"
+description = "Sistemas simulados, diretÃ³rio e verificador da empresa Nimbus"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi",
@@ -9,6 +9,7 @@ dependencies = [
     "mcp>=1.20,<2",
     "pydantic",
     "httpx",
+    "google-adk==2.16.0",
 ]
 
 [dependency-groups]
